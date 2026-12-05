@@ -317,7 +317,8 @@ async def test_generation_writes_from_the_passages_and_names_the_page(headers):
         {"type": "mcq_single", "stem": "How many phases does the moon show?",
          "options": [{"text": "8", "is_correct": True}, {"text": "4", "is_correct": False},
                      {"text": "2", "is_correct": False}],
-         "accepted_answers": [], "difficulty": "easy", "bloom_level": "remember", "source_page": 37},
+         "accepted_answers": [], "difficulty": "easy", "bloom_level": "remember", "source_page": 37,
+         "source_quote": "  The moon shows   eight phases. "},
         {"type": "mcq_single", "stem": "What makes day and night?",
          "options": [{"text": "The earth spinning", "is_correct": True}, {"text": "The moon", "is_correct": False},
                      {"text": "Clouds", "is_correct": False}],
@@ -335,6 +336,38 @@ async def test_generation_writes_from_the_passages_and_names_the_page(headers):
     assert response.status_code == 200, out
     assert [q["source_page"] for q in out["questions"]] == [37, None]
     _, text, schema = writer.calls[0]
-    assert '<textbook_passages>\n<passage page="37">\nThe moon shows eight phases.\n</passage>' in text
+    assert '<textbook_passages lesson="Earth is our home">\n<passage page="37">\nThe moon shows eight phases.\n</passage>' in text
     assert "source_page" in schema["properties"]["questions"]["items"]["required"]
+    assert "source_quote" in schema["properties"]["questions"]["items"]["required"]
+    assert [q["source_quote"] for q in out["questions"]] == ["The moon shows eight phases.", None]
     assert "textbook passages are given" in prompt.SYSTEM
+
+
+async def test_generation_names_the_lesson_and_takes_a_whole_lesson(headers):
+    writer = FakeWriter([
+        {"type": "true_false", "stem": "The moon has phases.",
+         "options": [{"text": "True", "is_correct": True}, {"text": "False", "is_correct": False}],
+         "accepted_answers": [], "difficulty": "easy", "bloom_level": "remember", "source_page": 3, "source_quote": ""},
+    ])
+    body = {
+        "class_name": "Class 1", "subject_name": "EVS", "chapter": "Sky", "unit": "Moon", "subunit": "Phases",
+        "count": 1, "types": ["true_false"], "difficulty_counts": {"easy": 1},
+        "source_passages": [{"page": 3 + i // 10, "text": f"Passage {i} about the moon."} for i in range(40)],
+    }
+    async with client_for(writer=writer) as client:
+        response = await client.post("/v1/generate/questions", headers=headers, json=body)
+    out = response.json()
+    assert response.status_code == 200, out
+    assert out["questions"][0]["source_page"] == 3 and out["questions"][0]["source_quote"] is None
+    assert '<textbook_passages lesson="Sky › Moon › Phases">' in writer.calls[0][1]
+
+
+async def test_generation_refuses_passages_longer_than_a_lesson(headers):
+    body = {
+        "class_name": "Class 1", "subject_name": "EVS", "chapter": "Sky",
+        "count": 1, "types": ["true_false"], "difficulty_counts": {"easy": 1},
+        "source_passages": [{"page": 1 + i, "text": "x" * 4000} for i in range(16)],
+    }
+    async with client_for(writer=FakeWriter([])) as client:
+        response = await client.post("/v1/generate/questions", headers=headers, json=body)
+    assert response.status_code == 422

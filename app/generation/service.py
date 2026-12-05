@@ -19,6 +19,7 @@ from app.generation.schemas import (
     RejectedQuestion,
 )
 from app.generation.writer import QuestionWriter
+from app.textbook.schemas import QUOTE_MAX
 
 log = logging.getLogger(__name__)
 
@@ -110,8 +111,10 @@ def to_question(raw: dict, request: GenerateIn) -> GeneratedQuestion:
 
     pages = {p.page for p in request.source_passages}
     page = raw.get("source_page")
+    quote = " ".join(_text(raw.get("source_quote")).split()) if pages else ""
     return GeneratedQuestion(
         source_page=page if isinstance(page, int) and page in pages else None,
+        source_quote=quote[:QUOTE_MAX] or None,
         type=qtype,
         stem=stem,
         explanation=explanation,

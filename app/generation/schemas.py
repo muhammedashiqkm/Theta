@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 from app.bank.enums import BloomLevel, Difficulty, QuestionType
-from app.textbook.schemas import MAX_PASSAGES, SourcePassage
+from app.textbook.schemas import LESSON_MAX_CHARS, MAX_LESSON_PASSAGES, SourcePassage
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 OptionalName = Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=200)]
@@ -53,9 +53,17 @@ class GenerateIn(BaseModel):
     lesson_goals: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]] = Field(
         default_factory=list, max_length=MAX_GOALS)
 
-    # Pages of the school's own textbook for this topic (OnlineCampus picks the closest
-    # passages). When given, every question is written from them and names its page.
-    source_passages: list[SourcePassage] = Field(default_factory=list, max_length=MAX_PASSAGES)
+    # The school's own textbook for this topic, in book order: the lesson's whole text when
+    # it is short enough, else the passages OnlineCampus found closest to it. When given,
+    # every question is written from them, names its page and quotes its answer's sentence.
+    source_passages: list[SourcePassage] = Field(default_factory=list, max_length=MAX_LESSON_PASSAGES)
+
+    @field_validator("source_passages")
+    @classmethod
+    def _passages_fit(cls, values: list[SourcePassage]) -> list[SourcePassage]:
+        if sum(len(p.text) for p in values) > LESSON_MAX_CHARS:
+            raise ValueError(f"The textbook passages are longer than {LESSON_MAX_CHARS} characters together.")
+        return values
 
     @field_validator("types", "bloom_levels")
     @classmethod
@@ -107,6 +115,8 @@ class GeneratedQuestion(BaseModel):
     answer_key: GeneratedKey | None
     # The textbook page the question was written from (None when no pages were given).
     source_page: int | None = None
+    # The sentence of those pages the answer comes from, word for word (None without pages).
+    source_quote: str | None = None
 
 
 class RejectedQuestion(BaseModel):

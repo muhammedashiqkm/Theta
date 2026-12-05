@@ -13,6 +13,12 @@ EMBED_TEXT_MAX = 8000
 MAX_CHECK_ITEMS = 10
 MAX_PASSAGES = 12
 PASSAGE_MAX = 4000
+# Writing questions may take the lesson's whole text (every passage of its pages, in book
+# order) when it is short enough; about 15k tokens at most.
+MAX_LESSON_PASSAGES = 80
+LESSON_MAX_CHARS = 60_000
+# The sentence a written question's answer comes from, as quoted back by the model.
+QUOTE_MAX = 400
 # The whole book may come with a check, so the model can look anywhere in it. About 150k
 # tokens; OnlineCampus sends a longer book as the unit's pages instead.
 MAX_BOOK_PAGES = 2000
