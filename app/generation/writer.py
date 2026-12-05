@@ -43,7 +43,9 @@ class ModelReply:
 
 
 class QuestionWriter(Protocol):
-    async def write(self, system: str, prompt: str, schema: dict) -> ModelReply: ...
+    # `context` is a long, unchanging prefix (a whole textbook): sent before the prompt and,
+    # for Claude, cached, so the next batch of the same upload reads it at a fraction of the cost.
+    async def write(self, system: str, prompt: str, schema: dict, context: str | None = None) -> ModelReply: ...
 
 
 @lru_cache(maxsize=4)
@@ -77,7 +79,13 @@ class ClaudeWriter:
         self._client = client
         self._model = model
 
-    async def write(self, system: str, prompt: str, schema: dict) -> ModelReply:
+    async def write(self, system: str, prompt: str, schema: dict, context: str | None = None) -> ModelReply:
+        content: str | list[dict] = prompt
+        if context:
+            content = [
+                {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}},
+                {"type": "text", "text": prompt},
+            ]
         try:
             async with self._client.beta.messages.stream(
                 model=self._model,
@@ -85,7 +93,7 @@ class ClaudeWriter:
                 betas=[FALLBACK_BETA],
                 fallbacks="default",
                 system=system,
-                messages=[{"role": "user", "content": prompt}],
+                messages=[{"role": "user", "content": content}],
                 output_config={"format": {"type": "json_schema", "schema": schema}},
             ) as stream:
                 message = await stream.get_final_message()
@@ -136,7 +144,9 @@ class GeminiWriter:
         self._client = client
         self._model = model
 
-    async def write(self, system: str, prompt: str, schema: dict) -> ModelReply:
+    async def write(self, system: str, prompt: str, schema: dict, context: str | None = None) -> ModelReply:
+        if context:
+            prompt = f"{context}\n\n{prompt}"
         config = genai_types.GenerateContentConfig(
             system_instruction=system,
             max_output_tokens=MAX_TOKENS,

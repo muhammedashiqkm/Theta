@@ -42,9 +42,11 @@ class FakeWriter:
     def __init__(self, questions: list[dict]):
         self.questions = questions
         self.calls: list[tuple[str, str, dict]] = []
+        self.contexts: list[str | None] = []
 
-    async def write(self, system: str, prompt_text: str, schema: dict) -> ModelReply:
+    async def write(self, system: str, prompt_text: str, schema: dict, context: str | None = None) -> ModelReply:
         self.calls.append((system, prompt_text, schema))
+        self.contexts.append(context)
         return ModelReply(self.questions, "claude-opus-5", 900, 300)
 
 
@@ -239,6 +241,48 @@ async def test_a_skipped_question_is_reported_unchecked_not_guessed(headers):
     async with client_for(writer=FakeWriter([])) as client:
         response = await client.post("/v1/textbook/check", headers=headers, json=check_body())
     assert [i["verdict"] for i in response.json()["items"]] == ["not_in_book"] * 3
+
+
+async def test_check_with_the_whole_book_sends_it_as_the_cached_context_and_keeps_its_pages(headers):
+    writer = FakeWriter([
+        # the answer is on a page that is not among r3's passages, but it is in the book
+        {"key": "r3", "verdict": "agrees", "correct_options": [0], "accepted_answers": [], "page": 41, "note": "Page 41."},
+        {"key": "r1", "verdict": "agrees", "correct_options": [1], "accepted_answers": [], "page": 99, "note": ""},
+    ])
+    book = [{"page": 41, "printed_page": "39", "text": "Bees make honey from flowers."},
+            {"page": 37, "text": "The moon shows eight phases in about a month."}]
+    async with client_for(writer=writer) as client:
+        response = await client.post("/v1/textbook/check", headers=headers,
+                                     json=check_body(book=book, book_title="Our World 1"))
+    body = response.json()
+    assert response.status_code == 200, body
+    r1, _, r3 = body["items"]
+    assert (r3["verdict"], r3["page"]) == ("agrees", 41)
+    # a page the book does not have is still dropped
+    assert r1["page"] == 0
+    context = writer.contexts[0]
+    assert context.startswith('<textbook title="Our World 1">')
+    # in page order, with the printed number
+    assert context.index('<page page="37">') < context.index('<page page="41" printed="39">')
+    text = writer.calls[0][1]
+    assert "The whole textbook is given above" in text and "look through the book" in text
+    assert "Bees make honey from flowers" not in text
+
+
+async def test_check_without_a_book_sends_no_context(headers):
+    writer = FakeWriter([])
+    async with client_for(writer=writer) as client:
+        await client.post("/v1/textbook/check", headers=headers, json=check_body())
+    assert writer.contexts == [None]
+
+
+async def test_check_refuses_a_book_too_long_or_with_a_page_twice(headers):
+    async with client_for(writer=FakeWriter([])) as client:
+        long = await client.post("/v1/textbook/check", headers=headers, json=check_body(
+            book=[{"page": n, "text": "x" * 20000} for n in range(1, 32)]))
+        twice = await client.post("/v1/textbook/check", headers=headers, json=check_body(
+            book=[{"page": 3, "text": "a"}, {"page": 3, "text": "b"}]))
+    assert long.status_code == 422 and twice.status_code == 422
 
 
 async def test_check_needs_distinct_keys(headers):

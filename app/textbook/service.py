@@ -75,15 +75,15 @@ async def embed(request: EmbedIn, ai: TextbookAI, model: str, dimensions: int) -
 
 # ----- checking uploaded questions against the book -------------------------------------------
 
-CHECK_SYSTEM = """You check questions a teacher uploaded to a school question bank against pages of the class's own textbook. For each question you get the question, its options or accepted answers with the ones marked correct, and the textbook passages closest to it (each with its page number).
+CHECK_SYSTEM = """You check questions a teacher uploaded to a school question bank against the class's own textbook. For each question you get the question, its options or accepted answers with the ones marked correct, and the textbook passages closest to it (each with its page number). When the whole textbook is given as well, judge from the whole book: the passages only show where the book is closest to the question, and the answer may be on another page.
 
-Judge only from the passages and from what a student at that class level is plainly expected to know alongside them:
-- agrees: the answer marked correct is right according to the passages.
-- disagrees: the passages show a different answer is right. Give the right one.
-- no_key: no answer is marked; give the one the passages support.
-- not_in_book: the passages do not cover what the question asks. Give no answer.
+Judge only from the textbook and from what a student at that class level is plainly expected to know alongside it:
+- agrees: the answer marked correct is right according to the book.
+- disagrees: the book shows a different answer is right. Give the right one.
+- no_key: no answer is marked; give the one the book supports.
+- not_in_book: the book does not cover what the question asks. Give no answer.
 
-For option questions, correct_options lists the 0-based positions of every option the passages support (empty for not_in_book). For short answers, accepted_answers lists the answer the passages support in the forms a student might write (empty for not_in_book). page is the page the answer is on (0 when none). note is one short, plain sentence for the teacher, in the language of the question, quoting the book briefly when it helps. Return one result per question, with the question's key."""
+For option questions, correct_options lists the 0-based positions of every option the book supports (empty for not_in_book). For short answers, accepted_answers lists the answer the book supports in the forms a student might write (empty for not_in_book). page is the PDF page number (the page="" value) the answer is on (0 when none). note is one short, plain sentence for the teacher, in the language of the question, quoting the book briefly when it helps. Return one result per question, with the question's key."""
 
 CHECK_SCHEMA = {
     "type": "object",
@@ -110,9 +110,23 @@ CHECK_SCHEMA = {
 }
 
 
+def build_book(request: CheckIn) -> str | None:
+    """The whole textbook, page by page, as the cached prefix of every check of one upload."""
+    if not request.book:
+        return None
+    title = f' title="{request.book_title}"' if request.book_title else ""
+    pages = []
+    for page in sorted(request.book, key=lambda p: p.page):
+        printed = f' printed="{page.printed_page}"' if page.printed_page else ""
+        pages.append(f'<page page="{page.page}"{printed}>\n{page.text}\n</page>')
+    return f"<textbook{title}>\n" + "\n".join(pages) + "\n</textbook>"
+
+
 def build_check(request: CheckIn) -> str:
     head = [f"Class: {request.class_name}", f"Subject: {request.subject_name}",
             "Language: Arabic" if request.language == "ar" else "Language: English"]
+    if request.book:
+        head.append("The whole textbook is given above. Each question's passages are where the book is closest to it.")
     parts = ["\n".join(head)]
     for item in request.items:
         lines = [f'<question key="{item.key}" type="{item.type.value}">', item.stem]
@@ -127,6 +141,8 @@ def build_check(request: CheckIn) -> str:
         if item.passages:
             for passage in item.passages:
                 lines.append(f'<passage page="{passage.page}">\n{passage.text}\n</passage>')
+        elif request.book:
+            lines.append("(no passage stood out for this question: look through the book)")
         else:
             lines.append("(no textbook passage was found for this question)")
         lines.append("</question>")
@@ -138,7 +154,12 @@ async def check(request: CheckIn, writer: QuestionWriter, caller: Caller) -> Che
     keys = [item.key for item in request.items]
     if len(set(keys)) != len(keys):
         raise Unprocessable("Each question needs its own key.")
-    reply = await writer.write(CHECK_SYSTEM, build_check(request), CHECK_SCHEMA)
+    book = build_book(request)
+    if book:
+        reply = await writer.write(CHECK_SYSTEM, build_check(request), CHECK_SCHEMA, context=book)
+    else:
+        reply = await writer.write(CHECK_SYSTEM, build_check(request), CHECK_SCHEMA)
+    book_pages = {p.page for p in request.book}
 
     by_key = {item.key: item for item in request.items}
     results: dict[str, CheckResult] = {}
@@ -147,24 +168,25 @@ async def check(request: CheckIn, writer: QuestionWriter, caller: Caller) -> Che
         item = by_key.get(key) if isinstance(key, str) else None
         if item is None or key in results:
             continue
-        results[key] = _result(raw, item)
+        results[key] = _result(raw, item, book_pages)
     # A question the model skipped is reported as not checked, never guessed.
     items = [results.get(item.key) or CheckResult(
         key=item.key, verdict="not_in_book", correct_options=[], accepted_answers=[], page=0,
         note="This question could not be checked.") for item in request.items]
 
     log.info(
-        "checked %s uploaded questions for institution %s user %s: tokens %s in / %s out, model %s",
-        len(items), caller.institution_id, caller.user_id, reply.input_tokens, reply.output_tokens, reply.model,
+        "checked %s uploaded questions (book: %s pages) for institution %s user %s: tokens %s in / %s out, model %s",
+        len(items), len(request.book), caller.institution_id, caller.user_id, reply.input_tokens, reply.output_tokens, reply.model,
     )
     return CheckOut(items=items, model=reply.model, input_tokens=reply.input_tokens, output_tokens=reply.output_tokens)
 
 
-def _result(raw: dict, item: CheckItem) -> CheckResult:
+def _result(raw: dict, item: CheckItem, book_pages: set[int] | None = None) -> CheckResult:
     verdict = raw.get("verdict")
     if verdict not in ("agrees", "disagrees", "no_key", "not_in_book"):
         verdict = "not_in_book"
-    pages = {p.page for p in item.passages}
+    # A page is kept only when it is one the model was shown.
+    pages = {p.page for p in item.passages} | (book_pages or set())
     page = raw.get("page")
     page = page if isinstance(page, int) and page in pages else 0
 

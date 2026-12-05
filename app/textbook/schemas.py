@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 from app.bank.enums import QuestionType
 
@@ -13,6 +13,11 @@ EMBED_TEXT_MAX = 8000
 MAX_CHECK_ITEMS = 10
 MAX_PASSAGES = 12
 PASSAGE_MAX = 4000
+# The whole book may come with a check, so the model can look anywhere in it. About 150k
+# tokens; OnlineCampus sends a longer book as the unit's pages instead.
+MAX_BOOK_PAGES = 2000
+BOOK_PAGE_MAX = 20000
+BOOK_MAX_CHARS = 600_000
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 ModelName = Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=100)]
@@ -112,12 +117,32 @@ class CheckItem(BaseModel):
     passages: list[SourcePassage] = Field(default_factory=list, max_length=MAX_PASSAGES)
 
 
+class BookPage(BaseModel):
+    """One page of the class textbook as it was read: the PDF page and the number printed on it."""
+
+    page: int = Field(ge=1, le=5000)
+    printed_page: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=20)] = None
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=BOOK_PAGE_MAX)]
+
+
 class CheckIn(BaseModel):
     class_name: Name
     subject_name: Name
     language: Literal["en", "ar"] = "en"
     model: ModelName = None
+    # The textbook, page by page (empty = only each question's passages are known). With the
+    # book, each question's passages are hints: where the book is closest to it.
+    book_title: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=300)] = None
+    book: list[BookPage] = Field(default_factory=list, max_length=MAX_BOOK_PAGES)
     items: list[CheckItem] = Field(min_length=1, max_length=MAX_CHECK_ITEMS)
+
+    @model_validator(mode="after")
+    def _book_fits(self) -> "CheckIn":
+        if sum(len(p.text) for p in self.book) > BOOK_MAX_CHARS:
+            raise ValueError(f"The book is longer than {BOOK_MAX_CHARS} characters; send the unit's pages instead.")
+        if len({p.page for p in self.book}) != len(self.book):
+            raise ValueError("Each book page may come once.")
+        return self
 
 
 Verdict = Literal["agrees", "disagrees", "no_key", "not_in_book"]
