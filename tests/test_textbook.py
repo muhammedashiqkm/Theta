@@ -88,6 +88,23 @@ def test_the_heading_carries_over_to_the_next_page_and_the_next_batch():
     assert first[0].heading == later[0].heading == "Phases of the Moon"
 
 
+def test_a_chapter_title_right_before_a_section_is_kept_with_it():
+    text = "# Chapter 2 - Let us see the home\n# Variety of houses\nA hut is made of mud.\n# Rooms\nWe cook in the kitchen."
+    chunks = chunker.chunk_pages([(4, text)])
+    assert [c.heading for c in chunks] == ["Chapter 2 - Let us see the home › Variety of houses", "Rooms"]
+
+
+def test_a_heading_with_nothing_under_it_still_marks_the_page():
+    # the table under it was not copied, or its text starts on the next page
+    chunks = chunker.chunk_pages([(5, "# Rooms\nWe cook in the kitchen.\n# Animals and their houses"), (6, "A bird lives in a nest.")])
+    assert [(c.page, c.heading, c.text) for c in chunks] == [
+        (5, "Rooms", "We cook in the kitchen."),
+        (5, "Animals and their houses", "Animals and their houses"),
+        (6, "Animals and their houses", "A bird lives in a nest."),
+    ]
+    assert chunker.heading_after([(5, "# Chapter 9\n# Wild animals")]) == "Chapter 9 › Wild animals"
+
+
 def test_long_text_is_cut_near_the_target_and_never_past_the_maximum():
     sentence = "Plants make their food from sunlight. "
     chunks = chunker.chunk_pages([(5, sentence * 200)])

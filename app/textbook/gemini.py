@@ -35,7 +35,8 @@ READ_SYSTEM = """You transcribe pages of a school textbook so they can be search
 - Mark every heading (chapter, unit, lesson or section title) on a line of its own starting with "# ".
 - Keep paragraphs apart with a blank line. Join words broken across lines.
 - Leave out running headers, footers and the page numbers themselves.
-- When a picture, diagram, table or map carries content a question could ask about, describe it in one line in square brackets, e.g. [Picture: the phases of the moon, new moon to full moon]. Write a table's rows as plain lines.
+- Copy every table in full, never leave one out: the header row first, then each row on a line of its own with the cells separated by " | ", e.g. "Animal | Its house" then "Bird | Nest".
+- When a picture, diagram or map carries content a question could ask about, describe it in one line in square brackets, e.g. [Picture: the phases of the moon, new moon to full moon].
 - Write math in LaTeX between $...$.
 - printed_page is the page number printed on that page ("" when none is printed).
 - A page with nothing to read gets text "".

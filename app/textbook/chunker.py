@@ -28,10 +28,26 @@ class Chunk:
         return f"{self.heading}\n{self.text}" if self.heading else self.text
 
 
+# Headings that follow one another with no text between them (a chapter title, then its
+# first section) are kept together, the last two of them: "Chapter 2 - Our home › Houses".
+PATH_SEP = " › "
+PATH_DEPTH = 2
+
+
 def chunk_pages(pages: list[tuple[int, str]], heading: str | None = None) -> list[Chunk]:
     """Passages of the given pages, in page order. `heading` is the one in force before
     the first page (from the batch before), so a read in parts cuts the same way."""
+    return _walk(pages, heading)[0]
+
+
+def heading_after(pages: list[tuple[int, str]], before: str | None = None) -> str | None:
+    """The heading in force after these pages (to start the next batch with)."""
+    return _walk(pages, before)[1]
+
+
+def _walk(pages: list[tuple[int, str]], heading: str | None) -> tuple[list[Chunk], str | None]:
     out: list[Chunk] = []
+    fresh: list[str] = []  # headings met since the last text
     for page, text in sorted(pages, key=lambda p: p[0]):
         parts: list[tuple[str | None, str]] = []
         current: list[str] = []
@@ -39,14 +55,21 @@ def chunk_pages(pages: list[tuple[int, str]], heading: str | None = None) -> lis
             title = _heading_of(block)
             if title is not None:
                 _close(parts, current, heading)
-                heading = title
+                fresh.append(title)
+                heading = PATH_SEP.join(fresh[-PATH_DEPTH:])[:HEADING_MAX]
                 continue
+            fresh.clear()
             for piece in _split_long(block):
                 size = sum(len(c) + 1 for c in current)
                 if current and size + len(piece) > TARGET:
                     _close(parts, current, heading)
                 current.append(piece)
         _close(parts, current, heading)
+        # A heading with nothing under it on this page (its text, a table or a picture the
+        # reader could not copy, is on the next page or missing) still marks where the
+        # lesson starts: it becomes a passage of its own.
+        if fresh and heading:
+            parts.append((heading, fresh[-1]))
 
         # join a tiny tail to the passage before it (same heading only)
         merged: list[tuple[str | None, str]] = []
@@ -56,18 +79,7 @@ def chunk_pages(pages: list[tuple[int, str]], heading: str | None = None) -> lis
             else:
                 merged.append((h, body))
         out.extend(Chunk(page=page, order=i + 1, heading=h, text=body) for i, (h, body) in enumerate(merged))
-    return out
-
-
-def heading_after(pages: list[tuple[int, str]], before: str | None = None) -> str | None:
-    """The heading in force after these pages (to start the next batch with)."""
-    heading = before
-    for _, text in sorted(pages, key=lambda p: p[0]):
-        for block in _blocks(text):
-            title = _heading_of(block)
-            if title is not None:
-                heading = title
-    return heading
+    return out, heading
 
 
 def _close(parts: list[tuple[str | None, str]], current: list[str], heading: str | None) -> None:
