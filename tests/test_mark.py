@@ -258,3 +258,120 @@ async def test_a_student_comment_names_no_one_and_keeps_case(headers):
 async def test_bad_student_comment_requests_are_422(headers, overrides):
     response = await post("/v1/mark/student-comment", comment_body(**overrides), headers, FakeMarker())
     assert response.status_code == 422
+
+
+# ----- one student's year for the teacher or principal ------------------------------------------
+
+@pytest.fixture
+def staff(headers) -> dict[str, str]:
+    return {**headers, "X-Theta-Role": "teacher"}
+
+
+def analysis_body(**overrides) -> dict:
+    body = {
+        "depth": "normal", "class_name": "Class 5", "today": "2026-12-07",
+        "attendance": {"marked_days": 80, "present": 70.5, "absent": 9.5, "late": 3, "percent": 88.125,
+                       "months": [{"name": "June 2026", "percent": 95, "absent": 1},
+                                  {"name": "July 2026"},
+                                  {"name": "August 2026", "percent": 71.4, "absent": 6, "late": 2}]},
+        "student_average": 61.5, "class_average": 68,
+        "exams": [{"name": "Unit Test 1", "subjects": [{"name": "Maths", "percent": 48, "class_average": 66.25},
+                                                       {"name": "English", "class_average": 70}]}],
+        "language": "en",
+    }
+    body.update(overrides)
+    return body
+
+
+DEEP = {
+    "depth": "deep",
+    "past_years": [{"name": "Maths", "years": [{"year": "2024-2025", "percent": 72}, {"year": "2025-2026", "percent": 60}]}],
+    "incidents": [{"type": "Late to class", "on": "2026-08-12"}, {"type": "Uniform"}],
+    "achievements": [{"name": "Science Fair", "result": "First", "level": "School"}],
+    "extra_curricular": [{"name": "Chess", "prize": "A"}, {"name": "Football"}],
+    "skills": [{"name": "Punctuality", "grade": "B", "month": "August 2026"}],
+    "parents": {"app_logins": 12, "web_logins": 1, "leave_requests": 2, "contacts": [{"type": "Phone call", "on": "2026-08-20"}]},
+    "adaptive": [{"subject_name": "Maths", "score": 455, "level": "developing", "strengths": ["Shapes"], "focus": ["Fractions"]}],
+}
+
+
+async def test_a_normal_analysis_is_a_summary_of_attendance_and_marks(staff):
+    marker = FakeMarker({"summary": "[NAME] was present on **88%** of days."})
+    response = await post("/v1/mark/student-analysis", analysis_body(), staff, marker)
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"summary": "[NAME] was present on 88% of days.", "problems": [], "possible_reasons": [],
+                               "next_steps": [], "model": "claude-opus-5"}
+    call = marker.calls[0]
+    assert call["effort"] == "low" and call["schema"] == prompt.STUDENT_ANALYSIS_NORMAL_SCHEMA
+    assert "Attendance this year: 88.1% of 80 marked days; present 70.5, absent 9.5, late 3" in call["prompt"]
+    assert "- August 2026: 71.4%, absent 6, late 2" in call["prompt"]
+    assert "July 2026" not in call["prompt"]  # nothing was marked in that month
+    assert "- Unit Test 1: Maths 48% (class 66.2%); English no mark (class 70%)" in call["prompt"]
+    assert "Write the analysis in English." in call["prompt"]
+
+
+async def test_a_normal_analysis_never_reads_the_deep_records(staff):
+    marker = FakeMarker({"summary": "Fine."})
+    response = await post("/v1/mark/student-analysis", analysis_body(**{**DEEP, "depth": "normal"}), staff, marker)
+    assert response.status_code == 200
+    for word in ("Late to class", "Uniform", "Science Fair", "Chess", "Punctuality", "Phone call", "logins", "Fractions", "2024-2025"):
+        assert word not in marker.calls[0]["prompt"]
+
+
+async def test_a_deep_analysis_reads_everything_and_fills_the_lists(staff):
+    marker = FakeMarker({"summary": "The picture.", "problems": ["Maths **fell**.", "", 7] + ["More."] * 9,
+                         "possible_reasons": ["Absences in August."], "next_steps": ["Meet this week."]})
+    response = await post("/v1/mark/student-analysis", analysis_body(**DEEP, language="ar"), staff, marker)
+    assert response.status_code == 200, response.json()
+    data = response.json()
+    assert data["problems"] == ["Maths fell.", "More.", "More.", "More.", "More."]
+    assert data["possible_reasons"] == ["Absences in August."] and data["next_steps"] == ["Meet this week."]
+    call = marker.calls[0]
+    assert call["effort"] == "medium" and call["schema"] == prompt.STUDENT_ANALYSIS_DEEP_SCHEMA
+    for line in (
+        "- Maths: 2024-2025 72%, 2025-2026 60%",
+        "Incidents this year (2):\n- Late to class, 2026-08-12\n- Uniform\n",
+        "- Science Fair, First, School",
+        "- Chess, prize: A\n- Football\n",
+        "- Punctuality: B (August 2026)",
+        "app logins 12, web logins 1, leave requests 2, early exits 0, contacts by the school 1\n- Phone call, 2026-08-20",
+        "- Maths: score 455 (developing); strong in: Shapes; to work on: Fractions",
+        "Write the analysis in Arabic.",
+    ):
+        assert line in call["prompt"], line
+
+
+async def test_a_deep_analysis_leaves_out_what_the_student_does_not_have(staff):
+    marker = FakeMarker({"summary": "Fine.", "problems": [], "possible_reasons": [], "next_steps": []})
+    await post("/v1/mark/student-analysis", analysis_body(depth="deep"), staff, marker)
+    for word in ("Incidents", "Adaptive", "parents", "Achievements", "Final exam"):
+        assert word not in marker.calls[0]["prompt"]
+
+
+async def test_a_written_note_is_never_passed_on(staff):
+    marker = FakeMarker({"summary": "Fine.", "problems": [], "possible_reasons": [], "next_steps": []})
+    incidents = [{"type": "Uniform", "on": "2026-08-12", "comment": "SECRET NOTE"}]
+    response = await post("/v1/mark/student-analysis", analysis_body(depth="deep", incidents=incidents), staff, marker)
+    assert response.status_code == 200 and "SECRET NOTE" not in marker.calls[0]["prompt"]
+
+
+async def test_a_declined_analysis_comes_back_empty(staff):
+    response = await post("/v1/mark/student-analysis", analysis_body(**DEEP), staff, FakeMarker(MarkRefused))
+    assert response.status_code == 200
+    assert response.json()["summary"] == "" and response.json()["next_steps"] == []
+
+
+@pytest.mark.parametrize("role", ["student", "parent"])
+async def test_the_analysis_is_for_staff_only(headers, role):
+    response = await post("/v1/mark/student-analysis", analysis_body(), {**headers, "X-Theta-Role": role}, FakeMarker())
+    assert response.status_code == 403
+
+
+@pytest.mark.parametrize("overrides", [
+    {"depth": "full"}, {"language": "fr"}, {"student_average": 101}, {"attendance": {"marked_days": -1}},
+    {"attendance": {}, "exams": []},                       # nothing to analyse
+    {"attendance": {}, "exams": [], "incidents": [{"type": "Uniform"}]},  # nothing a normal analysis may read
+])
+async def test_bad_analysis_requests_are_422(staff, overrides):
+    response = await post("/v1/mark/student-analysis", analysis_body(**overrides), staff, FakeMarker())
+    assert response.status_code == 422

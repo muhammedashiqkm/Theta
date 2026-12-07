@@ -64,6 +64,7 @@ Tests need neither store running: `.\venv\Scripts\pytest`
 | POST | `/v1/mark/short-answer` | any caller | Is this short answer the same as one of the accepted answers? A quick check (effort low); when it is unsure, a careful one (effort high) decides. |
 | POST | `/v1/mark/rubric` | any caller | The mark scheme of a long-answer question: 1–6 points in half marks, adding up to the question's marks. OnlineCampus keeps the first one written. |
 | POST | `/v1/mark/long-answer` | any caller | Marks a written answer against its scheme twice (a third time when the two differ by more than a mark), with the student's own words as evidence and feedback. |
+| POST | `/v1/mark/student-analysis` | admin, teacher | One student's year for the teacher or principal, from figures only (no name; the reply says `[NAME]`). `depth: normal` reads attendance and this year's marks and answers with a short summary (effort low); `deep` also reads past years, incidents and parent contacts (type and date only), activities and adaptive test chapters, and adds problems, possible reasons and next steps (effort medium). |
 
 Question lifecycle: **draft → pilot → active → retired**. Approval creates the item
 parameters with a prior (b from the difficulty tag: easy −1, medium 0, hard +1;

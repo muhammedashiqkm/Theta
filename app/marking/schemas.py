@@ -4,9 +4,10 @@ Theta keeps nothing: OnlineCampus stores the verdicts, the mark schemes and the 
 Names and texts only, never a student's name or id.
 """
 
+from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 Language = Literal["en", "ar"]
 QuestionText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10000)]
@@ -114,4 +115,155 @@ class StudentCommentIn(BaseModel):
 
 class StudentCommentOut(BaseModel):
     comment: str
+    model: str
+
+
+# ----- one student's year for the teacher or principal (the Student Analysis page) ---------
+
+Percent = Annotated[float, Field(ge=0, le=100)]
+Days = Annotated[float, Field(ge=0, le=400)]  # half days count as 0.5
+Count = Annotated[int, Field(ge=0)]
+Label = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
+
+
+class AnalysisMonth(BaseModel):
+    # As the page shows it: "June 2026".
+    name: Name
+    # Present out of the marked days; None when nothing was marked.
+    percent: Percent | None = None
+    absent: Days = 0
+    late: Days = 0
+
+
+class AnalysisAttendance(BaseModel):
+    marked_days: Days = 0
+    present: Days = 0
+    absent: Days = 0
+    # A late day is also a present day.
+    late: Days = 0
+    percent: Percent | None = None
+    # Oldest first.
+    months: list[AnalysisMonth] = Field(default_factory=list, max_length=14)
+
+
+class AnalysisSubject(BaseModel):
+    name: Name
+    # None when the student has no mark in this subject.
+    percent: Percent | None = None
+    class_average: Percent | None = None
+
+
+class AnalysisExam(BaseModel):
+    name: Name
+    subjects: list[AnalysisSubject] = Field(default_factory=list, max_length=40)
+
+
+class AnalysisYearMark(BaseModel):
+    # "2025-2026"
+    year: Name
+    percent: Percent
+
+
+class AnalysisPastSubject(BaseModel):
+    name: Name
+    # Final exam averages, oldest first.
+    years: list[AnalysisYearMark] = Field(default_factory=list, max_length=12)
+
+
+class AnalysisEvent(BaseModel):
+    """An incident or a contact with the parents: its type and date, never what was written about it."""
+
+    type: Name
+    on: date | None = None
+
+
+class AnalysisAchievement(BaseModel):
+    name: Name
+    # "First", "Participant"
+    result: Label | None = None
+    # "School", "State"
+    level: Label | None = None
+
+
+class AnalysisExtraCurricular(BaseModel):
+    name: Name
+    prize: Label | None = None
+
+
+class AnalysisSkill(BaseModel):
+    name: Name
+    grade: Label
+    # "June 2026"
+    month: Label | None = None
+
+
+class AnalysisParents(BaseModel):
+    """How often the school and the parents were in touch. Information, never a score."""
+
+    app_logins: Count = 0
+    web_logins: Count = 0
+    leave_requests: Count = 0
+    early_exits: Count = 0
+    contacts: list[AnalysisEvent] = Field(default_factory=list, max_length=100)
+
+
+class AnalysisAdaptive(BaseModel):
+    """The student's adaptive test results in one subject."""
+
+    subject_name: Name
+    score: int | None = Field(None, ge=200, le=800)
+    level: Level | None = None
+    strengths: list[Name] = Field(default_factory=list, max_length=20)
+    focus: list[Name] = Field(default_factory=list, max_length=20)
+
+
+class StudentAnalysisIn(BaseModel):
+    """One student's figures for the academic year. No name: the reply says [NAME].
+
+    normal: only the attendance and this year's marks are read.
+    deep: everything below is read too. Whatever is empty is left out.
+    """
+
+    depth: Literal["normal", "deep"] = "normal"
+    # "Class 5": the student's level, so that the advice fits the age.
+    class_name: Label | None = None
+    # The day the figures were read.
+    today: date | None = None
+    attendance: AnalysisAttendance = Field(default_factory=AnalysisAttendance)
+    student_average: Percent | None = None
+    class_average: Percent | None = None
+    # Published exams of this year, oldest first.
+    exams: list[AnalysisExam] = Field(default_factory=list, max_length=30)
+
+    # ----- deep only -----
+    past_years: list[AnalysisPastSubject] = Field(default_factory=list, max_length=40)
+    incidents: list[AnalysisEvent] = Field(default_factory=list, max_length=100)
+    achievements: list[AnalysisAchievement] = Field(default_factory=list, max_length=60)
+    extra_curricular: list[AnalysisExtraCurricular] = Field(default_factory=list, max_length=60)
+    skills: list[AnalysisSkill] = Field(default_factory=list, max_length=200)
+    # None when the student has no linked parent account and no contact was logged.
+    parents: AnalysisParents | None = None
+    adaptive: list[AnalysisAdaptive] = Field(default_factory=list, max_length=20)
+
+    language: Language = "en"
+
+    @model_validator(mode="after")
+    def _has_figures(self) -> "StudentAnalysisIn":
+        figures = self.attendance.marked_days > 0 or bool(self.exams)
+        if self.depth == "deep":
+            figures = figures or any(
+                (self.past_years, self.incidents, self.achievements, self.extra_curricular, self.skills, self.adaptive))
+        if not figures:
+            raise ValueError("There are no figures to analyse yet.")
+        return self
+
+
+class StudentAnalysisOut(BaseModel):
+    """normal: the summary alone. deep: the summary and the three lists.
+    Everything is empty when Claude declined."""
+
+    summary: str
+    problems: list[str] = Field(default_factory=list)
+    possible_reasons: list[str] = Field(default_factory=list)
+    next_steps: list[str] = Field(default_factory=list)
     model: str

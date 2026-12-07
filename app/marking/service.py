@@ -14,6 +14,8 @@ from app.marking.marker import Marker, MarkRefused
 from app.marking.schemas import (
     ShortMarkIn,
     ShortMarkOut,
+    StudentAnalysisIn,
+    StudentAnalysisOut,
     StudentCommentIn,
     StudentCommentOut,
     TestSummaryIn,
@@ -82,11 +84,11 @@ async def write_test_summary(request: TestSummaryIn, marker: Marker) -> TestSumm
                           summary=_clip(summary, SUMMARY_MAX), model=reply.model)
 
 
-def _points(raw: object) -> list[str]:
-    """At most two short points, plain text, empty ones dropped."""
+def _points(raw: object, most: int = 2, limit: int = 200) -> list[str]:
+    """At most `most` short points, plain text, empty ones dropped."""
     items = raw if isinstance(raw, list) else []
-    points = [_prose(_clip(p, 200)) for p in items if isinstance(p, str)]
-    return [p for p in points if p][:2]
+    points = [_prose(_clip(p, limit)) for p in items if isinstance(p, str)]
+    return [p for p in points if p][:most]
 
 
 def _prose(text: str) -> str:
@@ -107,3 +109,40 @@ async def write_student_comment(request: StudentCommentIn, marker: Marker) -> St
     except MarkRefused:
         return StudentCommentOut(comment="", model="")
     return StudentCommentOut(comment=_prose(_clip(reply.data.get("comment"), COMMENT_MAX)), model=reply.model)
+
+
+# ----- one student's year for the teacher or principal -------------------------------------------
+
+ANALYSIS_NORMAL_TIMEOUT = 60.0
+# A deep analysis reads more and thinks longer; Arabic text is two to three times the tokens.
+ANALYSIS_DEEP_TIMEOUT = 120.0
+ANALYSIS_SUMMARY_MAX = 1500
+ANALYSIS_POINT_MAX = 400
+
+
+async def write_student_analysis(request: StudentAnalysisIn, marker: Marker, caller: Caller) -> StudentAnalysisOut:
+    """normal: a 3-4 sentence summary. deep: the summary, the problems, what may be behind
+    them and what to do next. The student is [NAME] (no name is sent)."""
+    deep = request.depth == "deep"
+    try:
+        if deep:
+            reply = await marker.ask(prompt.STUDENT_ANALYSIS_DEEP_SYSTEM, prompt.student_analysis(request),
+                                     prompt.STUDENT_ANALYSIS_DEEP_SCHEMA, "medium", ANALYSIS_DEEP_TIMEOUT)
+        else:
+            reply = await marker.ask(prompt.STUDENT_ANALYSIS_NORMAL_SYSTEM, prompt.student_analysis(request),
+                                     prompt.STUDENT_ANALYSIS_NORMAL_SCHEMA, "low", ANALYSIS_NORMAL_TIMEOUT)
+    except MarkRefused:
+        return StudentAnalysisOut(summary="", model="")
+    log.info("%s student analysis written for institution %s user %s", request.depth, caller.institution_id, caller.user_id)
+
+    data = reply.data
+    summary = _prose(_clip(data.get("summary"), ANALYSIS_SUMMARY_MAX))
+    if not deep:
+        return StudentAnalysisOut(summary=summary, model=reply.model)
+    return StudentAnalysisOut(
+        summary=summary,
+        problems=_points(data.get("problems"), 5, ANALYSIS_POINT_MAX),
+        possible_reasons=_points(data.get("possible_reasons"), 4, ANALYSIS_POINT_MAX),
+        next_steps=_points(data.get("next_steps"), 5, ANALYSIS_POINT_MAX),
+        model=reply.model,
+    )

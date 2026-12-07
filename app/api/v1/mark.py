@@ -9,12 +9,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.core.security import Caller, get_caller
+from app.core.security import Caller, get_caller, require_staff
 from app.marking import service
 from app.marking.marker import Marker, get_marker
 from app.marking.schemas import (
     ShortMarkIn,
     ShortMarkOut,
+    StudentAnalysisIn,
+    StudentAnalysisOut,
     StudentCommentIn,
     StudentCommentOut,
     TestSummaryIn,
@@ -50,3 +52,14 @@ async def write_student_comment(
 ) -> StudentCommentOut:
     """A teacher's comment for one student's printed report, from the figures only (no name)."""
     return await service.write_student_comment(body, marker)
+
+
+@router.post("/student-analysis", response_model=StudentAnalysisOut)
+async def write_student_analysis(
+    body: StudentAnalysisIn,
+    caller: Annotated[Caller, Depends(require_staff)],
+    marker: Annotated[Marker, Depends(get_marker)],
+) -> StudentAnalysisOut:
+    """One student's year for the teacher or principal: a short summary (normal) or a full
+    analysis (deep), from the figures only (no name). Staff only: it is not for the family."""
+    return await service.write_student_analysis(body, marker, caller)
