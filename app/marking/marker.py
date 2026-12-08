@@ -1,16 +1,25 @@
-"""Where marking talks to Claude. One small structured request per check."""
+"""Where marking talks to a model. One small structured request per check.
 
+Marking and the report texts ask Claude; the Student Analysis asks `analysis_model`
+("claude-*" → Anthropic, "gemini-*" → Google). Both get the same JSON schema.
+"""
+
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
 from typing import Annotated, Literal, Protocol
 
 import anthropic
+import httpx
 from fastapi import Depends
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 
 from app.core.config import Settings, get_settings
 from app.core.errors import BadGateway, ServiceUnavailable
-from app.generation.writer import FALLBACK_BETA, _client
+from app.generation.writer import FALLBACK_BETA, _client, _genai_client, provider_of
 
 log = logging.getLogger(__name__)
 
@@ -21,7 +30,7 @@ MAX_TOKENS = 16000
 
 
 class MarkRefused(Exception):
-    """Claude declined to mark this text (a policy decline, not an outage)."""
+    """The model declined this text (a policy decline, not an outage)."""
 
 
 @dataclass(frozen=True)
@@ -97,7 +106,76 @@ class ClaudeMarker:
         return MarkReply(data, message.model)
 
 
+class GeminiMarker:
+    """Gemini, asked for the same JSON schema. It decides itself how long to think, so
+    `effort` and `quick` are not passed on."""
+
+    def __init__(self, client: genai.Client, model: str):
+        self._client = client
+        self._model = model
+
+    async def ask(self, system: str, prompt: str, schema: dict, effort: Effort, timeout: float,
+                  quick: bool = False) -> MarkReply:
+        config = genai_types.GenerateContentConfig(
+            system_instruction=system,
+            max_output_tokens=MAX_TOKENS,
+            response_mime_type="application/json",
+            response_json_schema=schema,
+            # No tools are offered, and the SDK warns when its function-calling loop is left on.
+            automatic_function_calling=genai_types.AutomaticFunctionCallingConfig(disable=True),
+        )
+        try:
+            async with asyncio.timeout(timeout):
+                response = await self._client.aio.models.generate_content(
+                    model=self._model, contents=prompt, config=config
+                )
+        except genai_errors.APIError as exc:
+            status = getattr(exc, "code", None)
+            if status == 429:
+                log.warning("Gemini rate limit")
+                raise ServiceUnavailable("Gemini is busy right now. Try again in a minute.") from None
+            # Google answers 400, not 401, to a wrong key.
+            if status in (401, 403) or (status == 400 and "api key" in str(exc).lower()):
+                log.error("Gemini refused the API key: %s", status)
+                raise ServiceUnavailable("The Google API key on the Theta server was not accepted.") from None
+            log.warning("Gemini answered %s", status)
+            raise BadGateway(f"Gemini could not write the text (error {status}). Try again.") from None
+        except (httpx.HTTPError, OSError) as exc:  # no connection, or longer than `timeout`
+            log.warning("Gemini unreachable: %s", type(exc).__name__)
+            raise BadGateway("Gemini could not be reached. Try again.") from None
+
+        # A blocked prompt comes back with no candidate; a truncated one with MAX_TOKENS.
+        candidate = (response.candidates or [None])[0]
+        reason = getattr(candidate, "finish_reason", None)
+        reason_name = getattr(reason, "name", str(reason) if reason else "")
+        if candidate is None or reason_name in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
+            log.info("Gemini declined (%s)", reason_name or "no candidate")
+            raise MarkRefused()
+        if reason_name == "MAX_TOKENS":
+            raise BadGateway("Gemini's text came back cut off.")
+
+        try:
+            data = json.loads(response.text) if response.text else None
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            log.warning("Gemini's answer was not the expected JSON")
+            raise BadGateway("Gemini's answer could not be read. Try again.")
+        return MarkReply(data, response.model_version or self._model)
+
+
 def get_marker(settings: Annotated[Settings, Depends(get_settings)]) -> Marker:
     if not settings.anthropic_api_key:
         raise ServiceUnavailable("Marking is not set up on this server: it has no Anthropic API key.")
     return ClaudeMarker(_client(settings.anthropic_api_key), settings.marking_model, settings.marking_quick_model)
+
+
+def get_analysis_marker(settings: Annotated[Settings, Depends(get_settings)]) -> Marker:
+    """The model that writes the Student Analysis."""
+    if provider_of(settings.analysis_model) == "google":
+        if not settings.google_api_key:
+            raise ServiceUnavailable("Student analysis with Gemini is not set up on this server: it has no Google API key.")
+        return GeminiMarker(_genai_client(settings.google_api_key), settings.analysis_model)
+    if not settings.anthropic_api_key:
+        raise ServiceUnavailable("Student analysis with Claude is not set up on this server: it has no Anthropic API key.")
+    return ClaudeMarker(_client(settings.anthropic_api_key), settings.analysis_model)

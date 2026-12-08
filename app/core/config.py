@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     # model. Only when it is unsure (or declines) does `marking_model` check carefully.
     # Empty = the quick check uses `marking_model` too.
     marking_quick_model: str = "claude-haiku-5-5"
+    # The Student Analysis text (POST /v1/mark/student-analysis). The provider is read from
+    # the name, like `generation_models`.
+    analysis_model: str = "gemini-3.8-flash"
 
     # Textbooks (POST /v1/textbook/*): a school's PDF is read by Gemini (text pages and
     # scanned pages alike, Arabic included) and cut into passages, each with an embedding,

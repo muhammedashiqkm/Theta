@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends
 
 from app.core.security import Caller, get_caller, require_staff
 from app.marking import service
-from app.marking.marker import Marker, get_marker
+from app.marking.marker import Marker, get_analysis_marker, get_marker
 from app.marking.schemas import (
     ShortMarkIn,
     ShortMarkOut,
@@ -58,7 +58,7 @@ async def write_student_comment(
 async def write_student_analysis(
     body: StudentAnalysisIn,
     caller: Annotated[Caller, Depends(require_staff)],
-    marker: Annotated[Marker, Depends(get_marker)],
+    marker: Annotated[Marker, Depends(get_analysis_marker)],
 ) -> StudentAnalysisOut:
     """One student's year for the teacher or principal: a short summary (normal) or a full
     analysis (deep), from the figures only (no name). Staff only: it is not for the family."""

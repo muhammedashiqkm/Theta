@@ -1,17 +1,20 @@
 """AI marking: the short-answer verdict (quick, then careful when unsure), the mark
 scheme fitted to the question's marks, and the double (or triple) marking of a
-written answer. No test here calls the Anthropic API."""
+written answer. No test here calls a provider."""
 
+import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from google.genai import errors as genai_errors
 from httpx import ASGITransport, AsyncClient
 
 from app.core.config import Settings, get_settings
-from app.core.errors import BadGateway
+from app.core.errors import BadGateway, ServiceUnavailable
 from app.main import create_app
 from app.marking import prompt
-from app.marking.marker import ClaudeMarker, MarkRefused, MarkReply, get_marker
+from app.marking.marker import ClaudeMarker, GeminiMarker, MarkRefused, MarkReply, get_analysis_marker, get_marker
 from tests.conftest import SERVICE_TOKEN
 
 
@@ -46,6 +49,7 @@ def client_for(marker: FakeMarker | None = None, api_key: str = "") -> AsyncClie
         service_token=SERVICE_TOKEN, anthropic_api_key=api_key, _env_file=None)
     if marker is not None:
         app.dependency_overrides[get_marker] = lambda: marker
+        app.dependency_overrides[get_analysis_marker] = lambda: marker
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://theta.test")
 
 
@@ -375,3 +379,75 @@ async def test_the_analysis_is_for_staff_only(headers, role):
 async def test_bad_analysis_requests_are_422(staff, overrides):
     response = await post("/v1/mark/student-analysis", analysis_body(**overrides), staff, FakeMarker())
     assert response.status_code == 422
+
+
+# ----- the Gemini call (the analysis' model) ------------------------------------------------------
+
+class FakeGemini:
+    """Stands in for genai.Client: answers with `reply`, or raises it."""
+
+    def __init__(self, reply):
+        self.reply = reply
+        self.kwargs = None
+        self.aio = SimpleNamespace(models=self)
+
+    async def generate_content(self, **kwargs):
+        self.kwargs = kwargs
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        if self.reply == "slow":
+            await asyncio.sleep(5)
+        return self.reply
+
+
+def gemini_reply(text: str | None, finish: str | None = "STOP"):
+    candidates = [SimpleNamespace(finish_reason=SimpleNamespace(name=finish))] if finish else []
+    return SimpleNamespace(text=text, candidates=candidates, model_version="gemini-3.8-flash")
+
+
+def gemini_error(code: int, text: str = "no"):
+    return genai_errors.ClientError(code, {"error": {"code": code, "message": text, "status": "X"}})
+
+
+async def ask_gemini(reply, timeout: float = 5):
+    client = FakeGemini(reply)
+    answer = await GeminiMarker(client, "gemini-3.8-flash").ask("sys", "user", prompt.STUDENT_ANALYSIS_NORMAL_SCHEMA, "low", timeout)
+    return answer, client.kwargs
+
+
+async def test_gemini_marker_sends_the_same_schema():
+    answer, sent = await ask_gemini(gemini_reply('{"summary": "ok"}'))
+    assert answer == MarkReply({"summary": "ok"}, "gemini-3.8-flash")
+    assert (sent["model"], sent["contents"], sent["config"].system_instruction) == ("gemini-3.8-flash", "user", "sys")
+    assert sent["config"].response_json_schema == prompt.STUDENT_ANALYSIS_NORMAL_SCHEMA
+
+
+@pytest.mark.parametrize("reply", [gemini_reply(None, "SAFETY"), gemini_reply(None, None)])
+async def test_gemini_marker_reports_a_decline(reply):
+    with pytest.raises(MarkRefused):
+        await ask_gemini(reply)
+
+
+@pytest.mark.parametrize("reply", [gemini_reply("{", "MAX_TOKENS"), gemini_reply("nope"), gemini_reply(None), gemini_error(400),
+                                   genai_errors.ServerError(500, {}), httpx.ConnectError("down"), "slow"])
+async def test_gemini_failures_are_502(reply):
+    with pytest.raises(BadGateway):
+        await ask_gemini(reply, timeout=0.05)
+
+
+@pytest.mark.parametrize("reply", [gemini_error(429), gemini_error(403), gemini_error(400, "API key not valid.")])
+async def test_a_busy_gemini_or_a_refused_key_is_503(reply):
+    with pytest.raises(ServiceUnavailable):
+        await ask_gemini(reply)
+
+
+def test_the_analysis_model_picks_the_provider():
+    both = Settings(anthropic_api_key="a", google_api_key="g", _env_file=None)
+    assert isinstance(get_analysis_marker(both), GeminiMarker)
+    assert isinstance(get_analysis_marker(both.model_copy(update={"analysis_model": "claude-opus-5"})), ClaudeMarker)
+
+
+@pytest.mark.parametrize("model, other_key", [("gemini-3.8-flash", "anthropic_api_key"), ("claude-opus-5", "google_api_key")])
+def test_an_analysis_without_its_providers_key_is_503(model, other_key):
+    with pytest.raises(ServiceUnavailable):
+        get_analysis_marker(Settings(analysis_model=model, _env_file=None, **{other_key: "x"}))

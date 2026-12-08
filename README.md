@@ -47,6 +47,7 @@ Tests need neither store running: `.\venv\Scripts\pytest`
 | `THETA_ANTHROPIC_API_KEY` | Anthropic API key for question writing and AI marking. Empty switches both off (`/v1/generate/questions` and `/v1/mark/*` answer 503). |
 | `THETA_GENERATION_MODEL` | Claude model that writes questions; default `claude-opus-5` |
 | `THETA_MARKING_MODEL` | Claude model that marks answers; default `claude-opus-5` |
+| `THETA_ANALYSIS_MODEL` | Model that writes the Student Analysis (`/v1/mark/student-analysis`); default `gemini-3.8-flash`. A `gemini-*` model needs `THETA_GOOGLE_API_KEY`, a `claude-*` model `THETA_ANTHROPIC_API_KEY`. |
 
 ## Endpoints
 

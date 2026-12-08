@@ -1,4 +1,5 @@
-"""Marking with Claude: a short answer's verdict; plus the AI-written report texts.
+"""Marking with Claude: a short answer's verdict; plus the AI-written report texts
+(the Student Analysis is written by `analysis_model`, Gemini by default).
 
 OnlineCampus asks only when its own rules cannot decide (an exact or numeric match is
 never sent here), keeps every verdict, and re-asks later when Theta or Claude
